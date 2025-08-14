@@ -31,7 +31,24 @@ class SupportVectorStore:
     def __init__(self, vecstore_path):
         """Initialize the vector store with ChromaDB client and OpenAI embeddings."""
         
-        raise NotImplementedError("This function is not yet implemented.")
+        self.vecstore_path = vecstore_path
+        
+       
+        self.client = chromadb.PersistentClient(
+            path=vecstore_path,
+            settings=Settings(
+                anonymized_telemetry=False,
+                allow_reset=True
+            )
+        )
+        
+        
+        self.embeddings = OpenAIEmbeddings(
+            model="text-embedding-ada-002",
+            openai_api_key=openai_api 
+        )
+        
+        logger.info(f"Initialized SupportVectorStore with path: {vecstore_path}")
 
 
     def _prepare_metadata(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -47,8 +64,19 @@ class SupportVectorStore:
         Returns:
             Dict[str, Any]: Processed metadata with ChromaDB-compatible types
         """
+        processed_metadata = {}
         
-        raise NotImplementedError("This function is not yet implemented.")
+        for key, value in metadata.items():
+            if value is None:
+                processed_metadata[key] = ""
+            elif isinstance(value, list):
+               
+                processed_metadata[key] = ", ".join(str(item) for item in value)
+            else:
+              
+                processed_metadata[key] = str(value)
+        
+        return processed_metadata
 
 
 
@@ -65,7 +93,17 @@ class SupportVectorStore:
         Returns:
             Dict[str, Any]: Processed metadata with proper types
         """
-        raise NotImplementedError("This function is not yet implemented.")
+        processed_metadata = metadata.copy()
+        
+       
+        if 'tags' in processed_metadata and isinstance(processed_metadata['tags'], str):
+            tags_str = processed_metadata['tags']
+            if tags_str.strip():
+                processed_metadata['tags'] = [tag.strip() for tag in tags_str.split(',') if tag.strip()]
+            else:
+                processed_metadata['tags'] = []
+        
+        return processed_metadata
 
 
 
@@ -76,9 +114,54 @@ class SupportVectorStore:
         Args:
             documents_by_type (Dict[str, List[Document]]): Dictionary of documents organized by support type
         """
-        # Create collection for each support type
-        
-        raise NotImplementedError("This function is not yet implemented.")
+        for support_type, documents in documents_by_type.items():
+            if not documents:
+                logger.info(f"No documents found for support type: {support_type}")
+                continue
+            
+           
+            collection_name = f"support_{support_type}"
+            
+            try:
+                
+                try:
+                    self.client.delete_collection(name=collection_name)
+                    logger.info(f"Deleted existing collection: {collection_name}")
+                except:
+                    pass 
+                
+               
+                collection = self.client.create_collection(
+                    name=collection_name,
+                    metadata={"support_type": support_type}
+                )
+                
+               
+                texts = []
+                metadatas = []
+                ids = []
+                
+                for doc in documents:
+                    texts.append(doc.page_content)
+                    prepared_metadata = self._prepare_metadata(doc.metadata)
+                    metadatas.append(prepared_metadata)
+                    ids.append(doc.metadata.get('ticket_id', str(len(ids))))
+                
+               
+                embeddings = self.embeddings.embed_documents(texts)
+                
+                collection.add(
+                    embeddings=embeddings,
+                    documents=texts,
+                    metadatas=metadatas,
+                    ids=ids
+                )
+                
+                logger.info(f"Created collection '{collection_name}' with {len(documents)} documents")
+                
+            except Exception as e:
+                logger.error(f"Error creating collection for {support_type}: {e}")
+                raise
 
 
     @classmethod
@@ -92,11 +175,18 @@ class SupportVectorStore:
         Returns:
             SupportVectorStore: Loaded vector store instance
         """
-        # Create new instance with the directory
        
+        instance = cls(directory)
         
-        # Load all collections
-        raise NotImplementedError("This function is not yet implemented.")
+        
+        try:
+            collections = instance.client.list_collections()
+            collection_names = [col.name for col in collections]
+            logger.info(f"Loaded vector store from {directory} with collections: {collection_names}")
+        except Exception as e:
+            logger.warning(f"Error listing collections from {directory}: {e}")
+        
+        return instance
 
     def query_similar(
         self, 
@@ -123,7 +213,69 @@ class SupportVectorStore:
             - 'metadata': Document metadata
             - 'similarity': Similarity score (1 - distance)
         """
-        raise NotImplementedError("This function is not yet implemented.")
+       
+        if not query or not query.strip():
+            logger.warning("Empty query provided to query_similar")
+            return []
+        
+        results = []
+        
+       
+        if support_type:
+            collection_names = [f"support_{support_type}"]
+        else:
+           
+            available_types = self.get_support_types()
+            collection_names = [f"support_{stype}" for stype in available_types]
+        
+       
+        try:
+            query_embedding = self.embeddings.embed_query(query)
+        except Exception as e:
+            logger.error(f"Error generating query embedding: {e}")
+            return []
+        
+        for collection_name in collection_names:
+            try:
+               
+                collection = self.client.get_collection(name=collection_name)
+                
+               
+                query_results = collection.query(
+                    query_embeddings=[query_embedding],
+                    n_results=k
+                )
+                
+                
+                if query_results and query_results['documents'] and query_results['documents'][0]:
+                    documents = query_results['documents'][0]
+                    metadatas = query_results['metadatas'][0]
+                    distances = query_results['distances'][0]
+                    
+                    for doc, metadata, distance in zip(documents, metadatas, distances):
+                        
+                        similarity = 1 - distance
+                        
+                       
+                        processed_metadata = self._process_metadata_for_return(metadata)
+                        
+                        result = {
+                            'content': doc,
+                            'metadata': processed_metadata,
+                            'similarity': similarity
+                        }
+                        results.append(result)
+                        
+            except Exception as e:
+                if support_type:
+                    logger.warning(f"Support type '{support_type}' not found")
+                else:
+                    logger.warning(f"Error querying collection {collection_name}: {e}")
+        
+
+        results.sort(key=lambda x: x['similarity'], reverse=True)
+        
+        return results
 
 
     def get_support_types(self) -> List[str]:
@@ -133,4 +285,18 @@ class SupportVectorStore:
         Returns:
             List[str]: List of support type names
         """
-        raise NotImplementedError("This function is not yet implemented.")
+        try:
+            collections = self.client.list_collections()
+            support_types = []
+            
+            for collection in collections:
+               
+                if collection.name.startswith('support_'):
+                    support_type = collection.name.replace('support_', '')
+                    support_types.append(support_type)
+            
+            return support_types
+            
+        except Exception as e:
+            logger.error(f"Error getting support types: {e}")
+            return []

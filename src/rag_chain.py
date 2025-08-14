@@ -39,7 +39,30 @@ class SupportRAGChain:
         Args:
             vector_store (SupportVectorStore): Vector store containing support tickets
         """
-        raise NotImplementedError("This function is not yet implemented.")
+        self.vector_store = vector_store
+        
+       
+       
+        self.llm = ChatOpenAI(
+            model="gpt-4o",
+            temperature=0.1,
+            openai_api_key=openai_api  
+        )
+        
+       
+        self.prompt_template = ChatPromptTemplate.from_messages([
+            ("system", """You are a helpful support assistant. Based on the provided support ticket context, 
+            provide a clear and helpful response to the user's query. If the context contains relevant information,
+            use it to provide specific guidance. If no relevant information is found, provide a general helpful response."""),
+            ("human", """Context from similar support tickets:
+{context}
+
+User Query: {query}
+
+Please provide a helpful response based on the context above:""")
+        ])
+        
+        logger.info("Initialized SupportRAGChain with vector store and GPT-4o")
 
         
 
@@ -67,7 +90,12 @@ class SupportRAGChain:
         Raises:
             ValueError: If query is empty or too short (less than 10 characters)
         """
-        raise NotImplementedError("This function is not yet implemented.")
+       
+        if not query or len(query.strip()) < 10:
+            raise ValueError("Query too short. Please provide more details.")
+        
+       
+        return self.vector_store.query_similar(query, support_type, k)
 
 
 
@@ -91,7 +119,23 @@ class SupportRAGChain:
             Tags: {', '.join(doc['metadata'].get('tags', []))}
             Content: {doc['content']}
         """
-        raise NotImplementedError("This function is not yet implemented.")
+        if not documents:
+            return "No relevant support tickets found."
+        
+        context_parts = []
+        for i, doc in enumerate(documents, 1):
+            support_type = doc['metadata'].get('support_type', 'Unknown')
+            tags = ', '.join(doc['metadata'].get('tags', []))
+            content = doc['content']
+            
+            ticket_context = f"""Ticket {i}:
+Support Type: {support_type}
+Tags: {tags}
+Content: {content}"""
+            
+            context_parts.append(ticket_context)
+        
+        return '\n\n'.join(context_parts)
 
     async def query(
         self, 
@@ -119,4 +163,39 @@ class SupportRAGChain:
             ValueError: With message "Query too short. Please provide more details." if query is shorter than 10 chars
             Exception: If there's an error generating the response
         """
-        raise NotImplementedError("This function is not yet implemented.")
+       
+        if not query:
+            raise ValueError("Query cannot be empty")
+        
+       
+        if query.strip() == "":
+            raise ValueError("Query cannot be empty")
+        
+       
+        if len(query.strip()) < 10:
+            raise ValueError("Query too short. Please provide more details.")
+        
+        try:
+           
+            relevant_docs = self.get_relevant_documents(query, support_type)
+            
+            
+            context = self._prepare_context(relevant_docs)
+            
+           
+            messages = self.prompt_template.format_messages(
+                context=context,
+                query=query
+            )
+            
+           
+            response = await self.llm.ainvoke(messages)
+            
+            return response.content
+            
+        except ValueError:
+          
+            raise
+        except Exception as e:
+            logger.error(f"Error generating RAG response: {e}")
+            raise Exception(f"Error generating response: {str(e)}")
